@@ -57,6 +57,19 @@ def configure_display_options() -> None:
         pass
 
 
+def configure_matplotlib_style() -> None:
+    plt.style.use('seaborn-v0_8-darkgrid')
+    plt.rcParams.update({
+        'font.family': 'DejaVu Sans',
+        'axes.titlesize': 14,
+        'axes.labelsize': 11,
+        'xtick.labelsize': 9,
+        'ytick.labelsize': 9,
+        'figure.facecolor': 'white',
+        'axes.facecolor': '#f7f7f7',
+    })
+
+
 def get_paths() -> tuple[Path, Path, Path]:
     base_dir = Path(__file__).resolve().parent
     data_path = base_dir / 'data.xlsx'
@@ -196,10 +209,17 @@ def create_eda_plots(sales_with_context: pd.DataFrame, output_dir: Path) -> None
     territory_sales = territory_sales.sort_values(SALES_AMOUNT, ascending=False)
 
     def territory_plot() -> None:
-        plt.barh(territory_sales[COUNTRY] + '\n' + territory_sales[REGION], territory_sales[SALES_AMOUNT])
-        plt.xlabel('Total des ventes')
-        plt.title('Total des ventes par territoire')
-        plt.gca().invert_yaxis()
+        ax = plt.gca()
+        bars = ax.barh(
+            territory_sales[COUNTRY] + '\n' + territory_sales[REGION],
+            territory_sales[SALES_AMOUNT],
+            color=plt.cm.viridis(np.linspace(0.25, 0.95, len(territory_sales))),
+        )
+        ax.set_xlabel('Total des ventes')
+        ax.set_title('Total des ventes par territoire')
+        ax.invert_yaxis()
+        for bar, value in zip(bars, territory_sales[SALES_AMOUNT]):
+            ax.text(value, bar.get_y() + bar.get_height() / 2, f'{value:,.0f}', va='center', ha='left', fontsize=8)
 
     save_plot(output_dir, 'territory_sales.png', territory_plot)
 
@@ -207,8 +227,22 @@ def create_eda_plots(sales_with_context: pd.DataFrame, output_dir: Path) -> None
     model_sales = model_sales.sort_values(SALES_AMOUNT, ascending=False)
 
     def model_plot() -> None:
-        labels = model_sales[MODEL].head(10).astype(str).tolist()
-        plt.pie(model_sales[SALES_AMOUNT].head(10), labels=labels, autopct='%1.1f%%', startangle=90)
+        labels = [str(label) for label in model_sales[MODEL].head(10).astype(str).tolist()]
+        values = model_sales[SALES_AMOUNT].head(10).to_numpy()
+
+        def autopct_fn(pct: float) -> str:
+            total = values.sum()
+            value = pct * total / 100
+            return f'{pct:.1f}%\n{value:,.0f}$'
+
+        plt.pie(
+            values,
+            labels=labels,
+            autopct=autopct_fn,
+            startangle=90,
+            colors=[plt.cm.Set3(x) for x in np.linspace(0.1, 0.9, len(values))],
+            wedgeprops={'linewidth': 1, 'edgecolor': 'white'},
+        )
         plt.title('Top 10 des ventes par modèle de produit')
 
     save_plot(output_dir, 'model_sales_pie.png', model_plot)
@@ -228,6 +262,133 @@ def create_eda_plots(sales_with_context: pd.DataFrame, output_dir: Path) -> None
         plt.legend()
 
     save_plot(output_dir, 'sales_trends.png', trend_plot)
+
+
+def create_scatter_plot(scatter_data: pd.DataFrame, scatter_sizes: np.ndarray, output_dir: Path) -> None:
+    def scatter_plot() -> None:
+        ax = plt.gca()
+        scatter = ax.scatter(
+            scatter_data[SALES_AMOUNT],
+            scatter_data['Margin'],
+            s=scatter_sizes,
+            c=scatter_data[UNIT_PRICE],
+            cmap='viridis',
+            alpha=0.7,
+            edgecolors='k',
+            linewidths=0.3,
+        )
+        ax.set_xlabel('Total des ventes')
+        ax.set_ylabel('Marge')
+        ax.set_title('Nuage de points : ventes vs marge')
+        cbar = plt.colorbar(scatter, ax=ax)
+        cbar.set_label('Prix unitaire')
+
+    save_plot(output_dir, 'sales_scatter.png', scatter_plot)
+
+
+def build_boxplot_groups(boxplot_data: pd.DataFrame) -> tuple[list[np.ndarray], list[str]]:
+    territories = sorted(boxplot_data[COUNTRY].dropna().astype(str).unique())
+    boxplot_groups: list[np.ndarray] = []
+    labels: list[str] = []
+    for territory in territories:
+        territory_values = boxplot_data.loc[boxplot_data[COUNTRY] == territory, SALES_AMOUNT]
+        if not territory_values.empty:
+            boxplot_groups.append(territory_values.to_numpy())
+            labels.append(territory)
+    return boxplot_groups, labels
+
+
+def create_boxplot_plot(boxplot_groups: list[np.ndarray], labels: list[str], output_dir: Path) -> None:
+    def boxplot() -> None:
+        ax = plt.gca()
+        box = ax.boxplot(boxplot_groups, patch_artist=True)
+        ax.set_xticks(range(1, len(labels) + 1))
+        ax.set_xticklabels(labels, rotation=45, ha='right')
+        for patch, color in zip(box['boxes'], plt.cm.Set3(np.linspace(0.1, 0.9, len(labels)))):
+            patch.set_facecolor(color)
+            patch.set_alpha(0.75)
+        ax.set_title('Distribution des ventes par territoire (valeurs par modèle)')
+        ax.set_ylabel('Ventes')
+        ax.set_xlabel('Territoire')
+
+    save_plot(output_dir, 'sales_boxplot.png', boxplot)
+
+
+def create_heatmap_plot(corr_frame: pd.DataFrame, output_dir: Path) -> None:
+    def heatmap_plot() -> None:
+        ax = plt.gca()
+        image = ax.imshow(corr_frame, cmap='coolwarm', vmin=-1, vmax=1)
+        ax.set_xticks(range(len(corr_frame.columns)))
+        ax.set_xticklabels(corr_frame.columns, rotation=45, ha='right')
+        ax.set_yticks(range(len(corr_frame.index)))
+        ax.set_yticklabels(corr_frame.index)
+        ax.set_title('Carte de chaleur des corrélations')
+        for i in range(corr_frame.shape[0]):
+            for j in range(corr_frame.shape[1]):
+                raw_value = corr_frame.iloc[i, j]
+                value = float(raw_value) if isinstance(raw_value, (np.number, int, float)) else 0.0
+                ax.text(j, i, f'{value:.2f}', ha='center', va='center', color='white' if abs(value) > 0.5 else 'black')
+        plt.colorbar(image, ax=ax, label='Corrélation')
+
+    save_plot(output_dir, 'correlation_heatmap.png', heatmap_plot)
+
+
+def create_pie_chart(values: np.ndarray, labels: list[str], title: str, cmap_name: str, output_dir: Path, filename: str) -> None:
+    def pie_plot() -> None:
+        def autopct_fn(pct: float) -> str:
+            total = values.sum()
+            value = pct * total / 100
+            return f'{pct:.1f}%\n{value:,.0f}$'
+
+        plt.pie(
+            values,
+            labels=labels,
+            autopct=autopct_fn,
+            startangle=90,
+            colors=[getattr(plt.cm, cmap_name)(x) for x in np.linspace(0.1, 0.9, len(values))],
+            wedgeprops={'linewidth': 1, 'edgecolor': 'white'},
+        )
+        plt.title(title)
+
+    save_plot(output_dir, filename, pie_plot)
+
+
+def create_advanced_visualizations(sales_with_context: pd.DataFrame, output_dir: Path) -> None:
+    scatter_data = sales_with_context.dropna(subset=[SALES_AMOUNT, 'Margin', UNIT_PRICE]).copy()
+    scatter_data = scatter_data.sample(n=min(6000, len(scatter_data)), random_state=42)
+    scatter_sizes = np.clip(scatter_data[UNIT_PRICE] / max(scatter_data[UNIT_PRICE].max(), 1) * 250 + 30, 20, 400)
+    create_scatter_plot(scatter_data, scatter_sizes, output_dir)
+
+    boxplot_data = (
+        sales_with_context.groupby(['Country', 'Region', MODEL], dropna=False)[SALES_AMOUNT]
+        .sum()
+        .reset_index(name=SALES_AMOUNT)
+    )
+    boxplot_groups, labels = build_boxplot_groups(boxplot_data)
+    create_boxplot_plot(boxplot_groups, labels, output_dir)
+
+    corr_columns = [SALES_AMOUNT, 'Margin', TOTAL_PRODUCT_COST, UNIT_PRICE, ORDER_QUANTITY]
+    corr_frame = sales_with_context[corr_columns].corr()
+    create_heatmap_plot(corr_frame, output_dir)
+
+    territory_share = sales_with_context.groupby(COUNTRY, dropna=False)[SALES_AMOUNT].sum().sort_values(ascending=False).head(8)
+    product_share = sales_with_context.groupby(MODEL, dropna=False)[SALES_AMOUNT].sum().sort_values(ascending=False).head(8)
+    create_pie_chart(
+        territory_share.to_numpy(),
+        [str(label) for label in territory_share.index],
+        'Part des ventes par territoire',
+        'Set2',
+        output_dir,
+        'territory_market_share.png',
+    )
+    create_pie_chart(
+        product_share.to_numpy(),
+        [str(label) for label in product_share.index],
+        'Part des ventes par produit',
+        'Paired',
+        output_dir,
+        'product_market_share.png',
+    )
 
 
 def print_pivot_tables(sales_with_context: pd.DataFrame) -> None:
@@ -340,8 +501,10 @@ def main() -> None:
     territories = frames['territories']
 
     orders, sales, products, dates = prepare_orders_and_products(orders, sales, products, dates)
+    configure_matplotlib_style()
     sales_with_context = build_sales_context(sales, territories, products, dates)
     create_eda_plots(sales_with_context, output_dir)
+    create_advanced_visualizations(sales_with_context, output_dir)
     print_pivot_tables(sales_with_context)
     analyze_sales_statistics(sales_with_context, output_dir)
 
