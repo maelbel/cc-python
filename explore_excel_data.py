@@ -22,6 +22,9 @@ MODEL = 'Model'
 DATE_COLUMN = 'Date'
 COUNTRY = 'Country'
 REGION = 'Region'
+RESELLER = 'Reseller'
+RESELLER_ID = 'Reseller ID'
+BUSINESS_TYPE = 'Business Type'
 
 SHEET_NAMES = {
     'orders': 'Sales Order_data',
@@ -170,7 +173,7 @@ def prepare_orders_and_products(orders: pd.DataFrame, sales: pd.DataFrame, produ
     return orders, sales, products, dates
 
 
-def build_sales_context(sales: pd.DataFrame, territories: pd.DataFrame, products: pd.DataFrame, dates: pd.DataFrame) -> pd.DataFrame:
+def build_sales_context(sales: pd.DataFrame, territories: pd.DataFrame, products: pd.DataFrame, dates: pd.DataFrame, resellers: pd.DataFrame) -> pd.DataFrame:
     sales_with_context = sales.copy()
     sales_with_context['OrderDateKey'] = pd.to_numeric(sales_with_context['OrderDateKey'], errors='coerce')
 
@@ -192,6 +195,18 @@ def build_sales_context(sales: pd.DataFrame, territories: pd.DataFrame, products
     if 'ProductKey' in products.columns and MODEL in products.columns:
         products_clean = products[['ProductKey', MODEL]].copy()
         sales_with_context = sales_with_context.merge(products_clean, left_on='ProductKey', right_on='ProductKey', how='left')
+
+    if 'ResellerKey' in sales_with_context.columns and 'ResellerKey' in resellers.columns:
+        resellers_clean = resellers[['ResellerKey', RESELLER_ID, RESELLER, BUSINESS_TYPE]].copy()
+        sales_with_context = sales_with_context.merge(
+            resellers_clean,
+            left_on='ResellerKey',
+            right_on='ResellerKey',
+            how='left',
+        )
+        sales_with_context[RESELLER] = sales_with_context[RESELLER].fillna('Unknown')
+        sales_with_context[RESELLER_ID] = sales_with_context[RESELLER_ID].fillna('Unknown')
+        sales_with_context[BUSINESS_TYPE] = sales_with_context[BUSINESS_TYPE].fillna('Unknown')
 
     return sales_with_context
 
@@ -466,6 +481,93 @@ def analyze_temporal_sales(sales_with_context: pd.DataFrame, output_dir: Path) -
     create_candlestick_style_plot(monthly_sales, output_dir, 'monthly_sales_candlestick.png', 'Tendance mensuelle en style bougies')
 
 
+def create_reseller_bar_chart(performance: pd.DataFrame, output_dir: Path) -> None:
+    def reseller_bar_plot() -> None:
+        ax = plt.gca()
+        top = performance.head(10).copy()
+        bars = ax.bar(top[RESELLER].astype(str), top['ventes_totales'], color=plt.cm.viridis(np.linspace(0.2, 0.9, len(top))))
+        ax.set_title('Top 10 des revendeurs par ventes totales')
+        ax.set_ylabel('Ventes totales')
+        ax.set_xlabel('Revendeur')
+        ax.tick_params(axis='x', rotation=45)
+        for bar, value in zip(bars, top['ventes_totales']):
+            ax.text(bar.get_x() + bar.get_width() / 2, value, f'{value:,.0f}', ha='center', va='bottom', fontsize=8)
+
+    save_plot(output_dir, 'reseller_sales_bar.png', reseller_bar_plot)
+
+
+def create_reseller_pie_chart(performance: pd.DataFrame, output_dir: Path) -> None:
+    top = performance.head(8).copy()
+    create_pie_chart(
+        top['ventes_totales'].to_numpy(dtype=float),
+        [str(label) for label in top[RESELLER].astype(str)],
+        'Répartition des ventes par revendeur',
+        'Set3',
+        output_dir,
+        'reseller_sales_pie.png',
+    )
+
+
+def create_reseller_period_comparison(sales_with_context: pd.DataFrame, performance: pd.DataFrame, output_dir: Path) -> None:
+    def reseller_period_plot() -> None:
+        ax = plt.gca()
+        top_resellers = performance.head(5)[RESELLER].astype(str).tolist()
+        reseller_period_data = sales_with_context[sales_with_context[RESELLER].isin(top_resellers)].copy()
+        reseller_period_data[DATE_COLUMN] = pd.to_datetime(reseller_period_data[DATE_COLUMN], errors='coerce')
+        reseller_period_data = reseller_period_data.dropna(subset=[DATE_COLUMN]).copy()
+        reseller_period_data['Period'] = reseller_period_data[DATE_COLUMN].dt.to_period('M').astype(str)
+        comparison = (
+            reseller_period_data.groupby(['Period', RESELLER], dropna=False)[SALES_AMOUNT]
+            .sum()
+            .unstack(fill_value=0)
+            .tail(6)
+        )
+        if comparison.empty:
+            return
+        x = np.arange(len(comparison.index))
+        width = 0.15
+        for idx, reseller in enumerate(top_resellers):
+            values = comparison[reseller].to_numpy(dtype=float) if reseller in comparison.columns else np.zeros(len(comparison.index))
+            ax.bar(x + (idx - (len(top_resellers) - 1) / 2) * width, values, width=width, label=reseller)
+        ax.set_title('Comparaison mensuelle des revendeurs les plus performants')
+        ax.set_ylabel('Ventes')
+        ax.set_xlabel('Période')
+        ax.set_xticks(x)
+        ax.set_xticklabels(comparison.index, rotation=45, ha='right')
+        ax.legend()
+
+    save_plot(output_dir, 'reseller_period_comparison.png', reseller_period_plot)
+
+
+def analyze_reseller_performance(sales_with_context: pd.DataFrame, output_dir: Path) -> None:
+    reseller_data = sales_with_context.dropna(subset=[RESELLER]).copy()
+    reseller_data[DATE_COLUMN] = pd.to_datetime(reseller_data[DATE_COLUMN], errors='coerce')
+    reseller_data = reseller_data.dropna(subset=[DATE_COLUMN]).copy()
+
+    performance = (
+        reseller_data.groupby([RESELLER, RESELLER_ID, BUSINESS_TYPE], dropna=False).agg(
+            ventes_totales=(SALES_AMOUNT, 'sum'),
+            marge_totale=('Margin', 'sum'),
+            nombre_commandes=('SalesOrderLineKey', 'nunique'),
+            quantite_totale=(ORDER_QUANTITY, 'sum'),
+            moyenne_vente=(SALES_AMOUNT, 'mean'),
+        ).reset_index()
+    )
+    performance = performance.sort_values('ventes_totales', ascending=False).reset_index(drop=True)
+    performance['part_de_marche'] = (performance['ventes_totales'] / performance['ventes_totales'].sum() * 100).round(2)
+
+    print('\n===== PERFORMANCES DES REVENDEURS =====')
+    print(performance.head(10))
+
+    top_resellers = performance.head(10).copy()
+    top_resellers.to_csv(output_dir / 'reseller_performance.csv', index=False)
+    performance.to_csv(output_dir / 'reseller_performance_full.csv', index=False)
+
+    create_reseller_bar_chart(top_resellers, output_dir)
+    create_reseller_pie_chart(top_resellers, output_dir)
+    create_reseller_period_comparison(reseller_data, top_resellers, output_dir)
+
+
 def print_pivot_tables(sales_with_context: pd.DataFrame) -> None:
     pivot_product_territory = pd.pivot_table(
         sales_with_context,
@@ -577,10 +679,11 @@ def main() -> None:
 
     orders, sales, products, dates = prepare_orders_and_products(orders, sales, products, dates)
     configure_matplotlib_style()
-    sales_with_context = build_sales_context(sales, territories, products, dates)
+    sales_with_context = build_sales_context(sales, territories, products, dates, frames['resellers'])
     create_eda_plots(sales_with_context, output_dir)
     create_advanced_visualizations(sales_with_context, output_dir)
     analyze_temporal_sales(sales_with_context, output_dir)
+    analyze_reseller_performance(sales_with_context, output_dir)
     print_pivot_tables(sales_with_context)
     analyze_sales_statistics(sales_with_context, output_dir)
 
