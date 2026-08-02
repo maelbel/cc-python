@@ -1,0 +1,278 @@
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from pathlib import Path
+
+# Configuration de l'affichage pandas
+UNIT_PRICE = 'Unit Price'
+UNIT_PRICE_DISCOUNT_PCT = 'Unit Price Discount Pct'
+ORDER_QUANTITY = 'Order Quantity'
+EXTENDED_AMOUNT = 'Extended Amount'
+PRODUCT_STANDARD_COST = 'Product Standard Cost'
+TOTAL_PRODUCT_COST = 'Total Product Cost'
+SALES_AMOUNT = 'Sales Amount'
+EXPECTED_EXTENDED_AMOUNT = 'Expected Extended Amount'
+IS_CORRECT = 'Is Correct'
+SALES_ORDER_LINE = 'Sales Order Line'
+LINE_NUMBER = 'Line number'
+FULL_DATE = 'Full Date'
+STANDARD_COST = 'Standard Cost'
+CATEGORY = 'Category'
+MODEL = 'Model'
+DATE_COLUMN = 'Date'
+COUNTRY = 'Country'
+REGION = 'Region'
+
+SHEET_NAMES = {
+    'orders': 'Sales Order_data',
+    'territories': 'Sales Territory_data',
+    'sales': 'Sales_data',
+    'resellers': 'Reseller_data',
+    'dates': 'Date_data',
+    'products': 'Product_data',
+    'customers': 'Customer_data',
+}
+
+KEY_COLUMNS = [
+    'SalesOrderLineKey',
+    'ResellerKey',
+    'CustomerKey',
+    'ProductKey',
+    'OrderDateKey',
+    'DueDateKey',
+    'ShipDateKey',
+    'SalesTerritoryKey',
+]
+
+
+def configure_display_options() -> None:
+    pd.set_option('display.max_columns', 12)
+    pd.set_option('display.max_rows', 100)
+    pd.set_option('display.max_colwidth', 20)
+    pd.set_option('display.width', 240)
+
+    try:
+        pd.set_option('display.min_columns', 6)
+    except pd.errors.OptionError:
+        pass
+
+
+def get_paths() -> tuple[Path, Path, Path]:
+    base_dir = Path(__file__).resolve().parent
+    data_path = base_dir / 'data.xlsx'
+    output_dir = base_dir / 'output'
+    output_dir.mkdir(exist_ok=True)
+    return base_dir, data_path, output_dir
+
+
+def load_frames(data_path: Path) -> dict[str, pd.DataFrame]:
+    return {name: pd.read_excel(data_path, sheet_name=sheet_name) for name, sheet_name in SHEET_NAMES.items()}
+
+
+def clean_missing_values(frame: pd.DataFrame, frame_name: str) -> None:
+    print(f'===== {frame_name.upper()} =====')
+    missing_columns = frame.columns[frame.isna().any()].tolist()
+    print('Colonnes avec valeurs vides :', missing_columns if missing_columns else 'aucune')
+
+    for column in missing_columns:
+        if pd.api.types.is_datetime64_any_dtype(frame[column]):
+            frame[column] = frame[column].fillna(pd.Timestamp('NaT'))
+        elif pd.api.types.is_numeric_dtype(frame[column]):
+            if column.lower().endswith('key') or 'key' in column.lower():
+                frame[column] = frame[column].fillna(-1)
+            else:
+                frame[column] = frame[column].fillna(0)
+        else:
+            frame[column] = frame[column].fillna('Unknown')
+
+    print('Valeurs vides restantes :', int(frame.isna().sum().sum()))
+    print('Types de colonnes après nettoyage :')
+    print(frame.dtypes)
+    print()
+
+
+def prepare_sales_data(sales: pd.DataFrame) -> pd.DataFrame:
+    sales[UNIT_PRICE] = pd.to_numeric(sales[UNIT_PRICE], errors='coerce')
+    sales[UNIT_PRICE_DISCOUNT_PCT] = pd.to_numeric(sales[UNIT_PRICE_DISCOUNT_PCT], errors='coerce').fillna(0)
+    sales[ORDER_QUANTITY] = pd.to_numeric(sales[ORDER_QUANTITY], errors='coerce').fillna(0)
+    sales[EXTENDED_AMOUNT] = pd.to_numeric(sales[EXTENDED_AMOUNT], errors='coerce')
+    sales[PRODUCT_STANDARD_COST] = pd.to_numeric(sales[PRODUCT_STANDARD_COST], errors='coerce')
+    sales[TOTAL_PRODUCT_COST] = pd.to_numeric(sales[TOTAL_PRODUCT_COST], errors='coerce')
+    sales[SALES_AMOUNT] = pd.to_numeric(sales[SALES_AMOUNT], errors='coerce')
+
+    sales[EXPECTED_EXTENDED_AMOUNT] = (
+        sales[ORDER_QUANTITY] * sales[UNIT_PRICE] * (1 - sales[UNIT_PRICE_DISCOUNT_PCT] / 100)
+    )
+    sales[IS_CORRECT] = np.isclose(sales[EXTENDED_AMOUNT], sales[EXPECTED_EXTENDED_AMOUNT], atol=1e-6, rtol=1e-6)
+
+    rows_with_discount = sales.loc[sales[UNIT_PRICE_DISCOUNT_PCT] > 0]
+    print('===== VÉRIFICATION DES VENTES AVEC REMISE =====')
+    print('Nombre de lignes avec remise non nulle :', len(rows_with_discount))
+    print('Nombre de lignes incohérentes :', int((~rows_with_discount[IS_CORRECT]).sum()))
+
+    inconsistent_rows = ~rows_with_discount[IS_CORRECT]
+    if inconsistent_rows.any():
+        mismatch = rows_with_discount.loc[inconsistent_rows, [EXTENDED_AMOUNT, EXPECTED_EXTENDED_AMOUNT]]
+        print(mismatch.head())
+        sales.loc[mismatch.index, EXTENDED_AMOUNT] = sales.loc[mismatch.index, EXPECTED_EXTENDED_AMOUNT]
+        print('Corrections appliquées sur Extended Amount.')
+    else:
+        print('Les montants de vente sont déjà cohérents pour les lignes avec remise.')
+
+    sales['Price ratio'] = sales[UNIT_PRICE] / sales[PRODUCT_STANDARD_COST].replace(0, np.nan)
+    sales['Margin'] = sales[SALES_AMOUNT] - sales[TOTAL_PRODUCT_COST]
+    return sales
+
+
+def prepare_orders_and_products(orders: pd.DataFrame, sales: pd.DataFrame, products: pd.DataFrame, dates: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    orders[LINE_NUMBER] = orders[SALES_ORDER_LINE].astype(str).str.extract(r'(\d+)\s*$', expand=False)
+    orders[LINE_NUMBER] = pd.to_numeric(orders[LINE_NUMBER], errors='coerce').astype('Int64')
+
+    if DATE_COLUMN in dates.columns:
+        dates[DATE_COLUMN] = pd.to_datetime(dates[DATE_COLUMN], errors='coerce')
+    if FULL_DATE in dates.columns:
+        dates[FULL_DATE] = pd.to_datetime(dates[FULL_DATE], errors='coerce')
+
+    for column in KEY_COLUMNS:
+        if column in sales.columns:
+            sales[column] = pd.to_numeric(sales[column], errors='coerce').astype('Int64')
+
+    print('\n===== COLONNES AJOUTÉES =====')
+    print(sales[['Price ratio', 'Margin']].head())
+    print(orders[[SALES_ORDER_LINE, LINE_NUMBER]].head())
+
+    if STANDARD_COST in products.columns and CATEGORY in products.columns:
+        products[STANDARD_COST] = pd.to_numeric(products[STANDARD_COST], errors='coerce').fillna(0)
+        standard_cost = products[STANDARD_COST]
+        print('\n===== DISTRIBUTION DU COÛT STANDARD =====')
+        print('Médiane :', standard_cost.median())
+        print('Écart-type :', standard_cost.std())
+        print('Variance :', standard_cost.var())
+        print('\n===== PAR CATÉGORIE =====')
+        grouped = products.groupby(CATEGORY)[STANDARD_COST].agg(['median', 'std', 'var'])
+        print(grouped)
+    else:
+        print('Colonnes Standard Cost ou Category introuvables dans products.')
+
+    return orders, sales, products, dates
+
+
+def build_sales_context(sales: pd.DataFrame, territories: pd.DataFrame, products: pd.DataFrame, dates: pd.DataFrame) -> pd.DataFrame:
+    sales_with_context = sales.copy()
+    sales_with_context['OrderDateKey'] = pd.to_numeric(sales_with_context['OrderDateKey'], errors='coerce')
+
+    if 'DateKey' in dates.columns and DATE_COLUMN in dates.columns:
+        dates_clean = dates[['DateKey', DATE_COLUMN]].copy()
+        dates_clean['DateKey'] = pd.to_numeric(dates_clean['DateKey'], errors='coerce')
+        sales_with_context = sales_with_context.merge(dates_clean, left_on='OrderDateKey', right_on='DateKey', how='left')
+        sales_with_context[DATE_COLUMN] = pd.to_datetime(sales_with_context[DATE_COLUMN], errors='coerce')
+
+    if 'SalesTerritoryKey' in territories.columns and COUNTRY in territories.columns and REGION in territories.columns:
+        territories_clean = territories[['SalesTerritoryKey', COUNTRY, REGION]].copy()
+        sales_with_context = sales_with_context.merge(
+            territories_clean,
+            left_on='SalesTerritoryKey',
+            right_on='SalesTerritoryKey',
+            how='left',
+        )
+
+    if 'ProductKey' in products.columns and MODEL in products.columns:
+        products_clean = products[['ProductKey', MODEL]].copy()
+        sales_with_context = sales_with_context.merge(products_clean, left_on='ProductKey', right_on='ProductKey', how='left')
+
+    return sales_with_context
+
+
+def save_plot(output_dir: Path, filename: str, plot_builder) -> None:
+    plt.figure(figsize=(12, 8))
+    plot_builder()
+    plt.tight_layout()
+    plt.savefig(output_dir / filename, dpi=300)
+    plt.close()
+
+
+def create_eda_plots(sales_with_context: pd.DataFrame, output_dir: Path) -> None:
+    territory_sales = sales_with_context.groupby([COUNTRY, REGION], dropna=False)[SALES_AMOUNT].sum().reset_index()
+    territory_sales = territory_sales.sort_values(SALES_AMOUNT, ascending=False)
+
+    def territory_plot() -> None:
+        plt.barh(territory_sales[COUNTRY] + '\n' + territory_sales[REGION], territory_sales[SALES_AMOUNT])
+        plt.xlabel('Total des ventes')
+        plt.title('Total des ventes par territoire')
+        plt.gca().invert_yaxis()
+
+    save_plot(output_dir, 'territory_sales.png', territory_plot)
+
+    model_sales = sales_with_context.groupby(MODEL, dropna=False)[SALES_AMOUNT].sum().reset_index()
+    model_sales = model_sales.sort_values(SALES_AMOUNT, ascending=False)
+
+    def model_plot() -> None:
+        labels = model_sales[MODEL].head(10).astype(str).tolist()
+        plt.pie(model_sales[SALES_AMOUNT].head(10), labels=labels, autopct='%1.1f%%', startangle=90)
+        plt.title('Top 10 des ventes par modèle de produit')
+
+    save_plot(output_dir, 'model_sales_pie.png', model_plot)
+
+    sales_daily = sales_with_context.sort_values(DATE_COLUMN)
+    sales_daily = sales_daily.groupby(DATE_COLUMN, as_index=False)[SALES_AMOUNT].sum()
+    sales_daily['rolling_7d'] = sales_daily[SALES_AMOUNT].rolling(window=7, min_periods=1).mean()
+    sales_daily['rolling_30d'] = sales_daily[SALES_AMOUNT].rolling(window=30, min_periods=1).mean()
+
+    def trend_plot() -> None:
+        plt.plot(sales_daily[DATE_COLUMN], sales_daily[SALES_AMOUNT], label='Ventes quotidiennes', alpha=0.6)
+        plt.plot(sales_daily[DATE_COLUMN], sales_daily['rolling_7d'], label='Moyenne mobile 7 jours', linewidth=2)
+        plt.plot(sales_daily[DATE_COLUMN], sales_daily['rolling_30d'], label='Moyenne mobile 30 jours', linewidth=2)
+        plt.xlabel('Date')
+        plt.ylabel('Ventes')
+        plt.title('Tendances des ventes par jour avec lissage')
+        plt.legend()
+
+    save_plot(output_dir, 'sales_trends.png', trend_plot)
+
+
+def print_pivot_tables(sales_with_context: pd.DataFrame) -> None:
+    pivot_product_territory = pd.pivot_table(
+        sales_with_context,
+        values=SALES_AMOUNT,
+        index=MODEL,
+        columns=COUNTRY,
+        aggfunc='sum',
+        fill_value=0,
+    )
+    print('\n===== PIVOT TABLE : VENTES PAR MODÈLE ET TERRITOIRE =====')
+    print(pivot_product_territory.head())
+
+    pivot_category_region = pd.pivot_table(
+        sales_with_context,
+        values=SALES_AMOUNT,
+        index=REGION,
+        columns=MODEL,
+        aggfunc='sum',
+        fill_value=0,
+    )
+    print('\n===== PIVOT TABLE : VENTES PAR RÉGION ET MODÈLE =====')
+    print(pivot_category_region.head())
+
+
+def main() -> None:
+    configure_display_options()
+    _, data_path, output_dir = get_paths()
+    frames = load_frames(data_path)
+
+    for frame_name, frame in frames.items():
+        clean_missing_values(frame, frame_name)
+
+    sales = prepare_sales_data(frames['sales'])
+    orders = frames['orders']
+    products = frames['products']
+    dates = frames['dates']
+    territories = frames['territories']
+
+    orders, sales, products, dates = prepare_orders_and_products(orders, sales, products, dates)
+    sales_with_context = build_sales_context(sales, territories, products, dates)
+    create_eda_plots(sales_with_context, output_dir)
+    print_pivot_tables(sales_with_context)
+
+
+if __name__ == '__main__':
+    main()

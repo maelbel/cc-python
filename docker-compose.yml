@@ -1,0 +1,16 @@
+services:
+  data-analysis:
+    build: .
+    container_name: cc6-data-analysis
+    volumes:
+      - .:/app
+    working_dir: /app
+    command: python explore_excel_data.py
+
+  pandas_demo:
+    build: .
+    container_name: cc6-pandas-demo
+    volumes:
+      - .:/app
+    working_dir: /app
+    command: python pandas_demo.py
