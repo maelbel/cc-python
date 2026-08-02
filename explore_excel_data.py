@@ -254,6 +254,77 @@ def print_pivot_tables(sales_with_context: pd.DataFrame) -> None:
     print(pivot_category_region.head())
 
 
+def analyze_sales_statistics(sales_with_context: pd.DataFrame, output_dir: Path) -> None:
+    sales_with_context = sales_with_context.copy()
+    sales_with_context['Territory'] = (
+        sales_with_context[COUNTRY].fillna('Unknown').astype(str)
+        + ' / '
+        + sales_with_context[REGION].fillna('Unknown').astype(str)
+    )
+
+    statistics_by_territory = (
+        sales_with_context.groupby('Territory')[SALES_AMOUNT]
+        .agg(['count', 'mean', 'median', 'std', 'min', 'max'])
+        .rename(columns={'count': 'Nombre de lignes', 'mean': 'Moyenne', 'median': 'Médiane', 'std': 'Écart-type', 'min': 'Minimum', 'max': 'Maximum'})
+    )
+    statistics_by_territory['Q1'] = sales_with_context.groupby('Territory')[SALES_AMOUNT].quantile(0.25)
+    statistics_by_territory['Q3'] = sales_with_context.groupby('Territory')[SALES_AMOUNT].quantile(0.75)
+    statistics_by_territory = statistics_by_territory.round(2)
+
+    print('\n===== STATISTIQUES DES VENTES PAR TERRITOIRE =====')
+    print(statistics_by_territory)
+
+    territory_summary = (
+        sales_with_context.groupby('Territory').agg(
+            ventes_totales=(SALES_AMOUNT, 'sum'),
+            profits_totaux=('Margin', 'sum'),
+            cout_total=(TOTAL_PRODUCT_COST, 'sum'),
+        ).round(2)
+    )
+
+    correlation_sales_profit = territory_summary['ventes_totales'].corr(territory_summary['profits_totaux'])
+    correlation_cost_margin = territory_summary['cout_total'].corr(territory_summary['profits_totaux'])
+    raw_correlation_sales_profit = sales_with_context[SALES_AMOUNT].corr(sales_with_context['Margin'])
+    raw_correlation_cost_margin = sales_with_context[TOTAL_PRODUCT_COST].corr(sales_with_context['Margin'])
+
+    print('\n===== CORRÉLATIONS =====')
+    print('Corrélation ventes totales / profits (agrégat par territoire) :', round(correlation_sales_profit, 4))
+    print('Corrélation coût total / marge (agrégat par territoire) :', round(correlation_cost_margin, 4))
+    print('Corrélation ventes / marge (données brutes) :', round(raw_correlation_sales_profit, 4))
+    print('Corrélation coût total / marge (données brutes) :', round(raw_correlation_cost_margin, 4))
+
+    top_territories = territory_summary.sort_values('ventes_totales', ascending=False).head(5)
+    print('\n===== TERRITOIRES LES PLUS PERFORMANTS =====')
+    print(top_territories)
+
+    top_products = (
+        sales_with_context.groupby(MODEL, dropna=False)[SALES_AMOUNT]
+        .sum()
+        .sort_values(ascending=False)
+        .head(10)
+    )
+    print('\n===== PRODUITS LES PLUS PERFORMANTS =====')
+    print(top_products)
+
+    territory_sales_totals = sales_with_context.groupby('Territory')[SALES_AMOUNT].sum()
+    overall_mean = territory_sales_totals.mean()
+    overall_std = territory_sales_totals.std(ddof=0)
+    cv = (overall_std / overall_mean * 100) if overall_mean else np.nan
+
+    print('\n===== TESTS STATISTIQUES DE RÉPARTITION DES VENTES =====')
+    print('Moyenne des ventes par territoire :', round(overall_mean, 2))
+    print('Écart-type des ventes par territoire :', round(overall_std, 2))
+    print('Coefficient de variation :', round(cv, 2), '%')
+
+    z_scores = ((territory_sales_totals - overall_mean) / overall_std).replace([np.inf, -np.inf], np.nan) if overall_std else pd.Series(np.nan, index=territory_sales_totals.index)
+    print('Scores z par territoire :')
+    print(z_scores.sort_values(ascending=False).round(2))
+
+    statistics_by_territory.to_csv(output_dir / 'territory_stats.csv')
+    territory_summary.to_csv(output_dir / 'territory_summary.csv')
+    top_products.to_frame('sales_amount').to_csv(output_dir / 'top_products.csv')
+
+
 def main() -> None:
     configure_display_options()
     _, data_path, output_dir = get_paths()
@@ -272,6 +343,7 @@ def main() -> None:
     sales_with_context = build_sales_context(sales, territories, products, dates)
     create_eda_plots(sales_with_context, output_dir)
     print_pivot_tables(sales_with_context)
+    analyze_sales_statistics(sales_with_context, output_dir)
 
 
 if __name__ == '__main__':
