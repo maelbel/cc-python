@@ -391,6 +391,81 @@ def create_advanced_visualizations(sales_with_context: pd.DataFrame, output_dir:
     )
 
 
+def create_time_series_plot(series: pd.Series, output_dir: Path, filename: str, title: str, ylabel: str) -> None:
+    def plot_series() -> None:
+        ax = plt.gca()
+        dates = np.array(series.index, dtype=object)
+        values = np.array(series.values, dtype=float)
+        ax.plot(dates, values, marker='o', linewidth=2, color='#1f77b4')
+        ax.set_title(title)
+        ax.set_ylabel(ylabel)
+        ax.set_xlabel('Date')
+        ax.grid(True, alpha=0.3)
+        plt.xticks(rotation=45, ha='right')
+
+    save_plot(output_dir, filename, plot_series)
+
+
+def create_candlestick_style_plot(series: pd.Series, output_dir: Path, filename: str, title: str) -> None:
+    def plot_candles() -> None:
+        ax = plt.gca()
+        values = series.to_numpy(dtype=float)
+        opens = np.r_[values[0], values[:-1]]
+        closes = values
+        highs = np.maximum(opens, closes)
+        lows = np.minimum(opens, closes)
+        x_positions = np.arange(len(series))
+
+        for idx, (open_value, close_value, low_value, high_value) in enumerate(zip(opens, closes, lows, highs)):
+            color = '#2ca02c' if close_value >= open_value else '#d62728'
+            ax.vlines(x_positions[idx], low_value, high_value, color='black', linewidth=1.2)
+            ax.bar(
+                x_positions[idx],
+                abs(close_value - open_value),
+                bottom=min(open_value, close_value),
+                color=color,
+                width=0.45,
+                alpha=0.75,
+            )
+
+        ax.set_title(title)
+        ax.set_ylabel('Ventes')
+        ax.set_xlabel('Période')
+        ax.set_xticks(x_positions)
+        ax.set_xticklabels([str(date) for date in series.index], rotation=45, ha='right')
+        ax.grid(True, alpha=0.3)
+
+    save_plot(output_dir, filename, plot_candles)
+
+
+def analyze_temporal_sales(sales_with_context: pd.DataFrame, output_dir: Path) -> None:
+    temporal_sales = sales_with_context.dropna(subset=[DATE_COLUMN]).copy()
+    temporal_sales[DATE_COLUMN] = pd.to_datetime(temporal_sales[DATE_COLUMN], errors='coerce')
+    temporal_sales = temporal_sales.dropna(subset=[DATE_COLUMN]).sort_values(DATE_COLUMN)
+
+    time_series = temporal_sales.set_index(DATE_COLUMN)[SALES_AMOUNT].sort_index()
+    monthly_sales = time_series.resample('ME').sum().fillna(0)
+    quarterly_sales = monthly_sales.resample('QE').sum().fillna(0)
+    yearly_sales = monthly_sales.resample('YE').sum().fillna(0)
+
+    print('\n===== ANALYSE TEMPORRELLE DES VENTES =====')
+    print('\nVentes mensuelles :')
+    print(monthly_sales.head())
+    print('\nVentes trimestrielles :')
+    print(quarterly_sales.head())
+    print('\nVentes annuelles :')
+    print(yearly_sales.head())
+
+    monthly_sales.to_csv(output_dir / 'monthly_sales.csv')
+    quarterly_sales.to_csv(output_dir / 'quarterly_sales.csv')
+    yearly_sales.to_csv(output_dir / 'yearly_sales.csv')
+
+    create_time_series_plot(monthly_sales, output_dir, 'monthly_sales.png', 'Évolution mensuelle des ventes', 'Ventes mensuelles')
+    create_time_series_plot(quarterly_sales, output_dir, 'quarterly_sales.png', 'Évolution trimestrielle des ventes', 'Ventes trimestrielles')
+    create_time_series_plot(yearly_sales, output_dir, 'yearly_sales.png', 'Évolution annuelle des ventes', 'Ventes annuelles')
+    create_candlestick_style_plot(monthly_sales, output_dir, 'monthly_sales_candlestick.png', 'Tendance mensuelle en style bougies')
+
+
 def print_pivot_tables(sales_with_context: pd.DataFrame) -> None:
     pivot_product_territory = pd.pivot_table(
         sales_with_context,
@@ -505,6 +580,7 @@ def main() -> None:
     sales_with_context = build_sales_context(sales, territories, products, dates)
     create_eda_plots(sales_with_context, output_dir)
     create_advanced_visualizations(sales_with_context, output_dir)
+    analyze_temporal_sales(sales_with_context, output_dir)
     print_pivot_tables(sales_with_context)
     analyze_sales_statistics(sales_with_context, output_dir)
 
